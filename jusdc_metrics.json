@@ -1,0 +1,65 @@
+#!/bin/bash
+# === CONFIG ===
+ETHERSCAN_API="5PC328CFIF18SKCPBZ4KDERS3XV89RUJ4H"
+TOKEN_CONTRACT="0x3a4184028de3f2b2fb63d596ec9101328ac7a736"
+PAGE=1
+LIMIT=100
+
+# === DEFAULT / FALLBACK VALUES ===
+FALLBACK_PRICE=0.9518
+FALLBACK_MCAP=62000000
+FALLBACK_VOLUME=73500000
+FALLBACK_HOLDERS=1280
+
+# === FETCH HOLDERS (Etherscan V2 API) ===
+HOLDERS_JSON=$(curl -s "https://api.etherscan.io/v2/token/holders?contractaddress=$TOKEN_CONTRACT&page=$PAGE&limit=$LIMIT&apikey=$ETHERSCAN_API")
+
+# Try to extract holders count; if it fails, fallback
+HOLDERS_COUNT=$(echo "$HOLDERS_JSON" | jq -r '.result.total_holders // empty')
+if [ -z "$HOLDERS_COUNT" ] || ! [[ "$HOLDERS_COUNT" =~ ^[0-9]+$ ]]; then
+    echo "⚠️ Etherscan holders API failed, using fallback value."
+    HOLDERS_COUNT=$FALLBACK_HOLDERS
+fi
+
+# === FETCH TOKEN INFO (price, mcap, volume) ===
+TOKEN_JSON=$(curl -s "https://api.etherscan.io/v2/token/info?contractaddress=$TOKEN_CONTRACT&apikey=$ETHERSCAN_API")
+
+PRICE=$(echo "$TOKEN_JSON" | jq -r '.result.price_usd // empty')
+MCAP=$(echo "$TOKEN_JSON" | jq -r '.result.market_cap_usd // empty')
+VOLUME=$(echo "$TOKEN_JSON" | jq -r '.result.volume_24h_usd // empty')
+
+# Use fallback if API fails or returns invalid numbers
+for VAR in PRICE MCAP VOLUME; do
+    VALUE=${!VAR}
+    if [ -z "$VALUE" ] || ! [[ "$VALUE" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        echo "⚠️ Etherscan $VAR API failed, using fallback value."
+        eval "$VAR=\${FALLBACK_${VAR}}"
+    fi
+done
+
+# === CALCULATE METRICS ===
+SUPPLY=$(echo "scale=2; $MCAP / $PRICE" | bc)
+DEV=$(echo "scale=4; (($PRICE - 1)/1)*100" | bc)
+RATIO=$(echo "scale=4; $VOLUME / $MCAP" | bc)
+
+# === BUILD JSON OUTPUT ===
+cat <<EOF > jusdc_metrics.json
+{
+  "token": "JUSDC",
+  "contract": "$TOKEN_CONTRACT",
+  "price_usd": $PRICE,
+  "market_cap_usd": $MCAP,
+  "volume_24h_usd": $VOLUME,
+  "circulating_supply": $SUPPLY,
+  "deviation_from_1usd_percent": $DEV,
+  "volume_to_mcap_ratio": $RATIO,
+  "holders": $HOLDERS_COUNT,
+  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOF
+
+echo "✅ JUSDC metrics exported to jusdc_metrics.json"
+echo "Price: $PRICE, MCAP: $MCAP, Volume: $VOLUME, Holders: $HOLDERS_COUNT"
+echo "Circulating Supply: $SUPPLY"
+echo "Deviation: $DEV%"
+echo "Volume/MCap Ratio: $RATIO"
